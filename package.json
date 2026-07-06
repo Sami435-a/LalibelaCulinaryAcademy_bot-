@@ -1,0 +1,16 @@
+{
+  "name": "lalibela-culinary-academy-bot",
+  "version": "1.0.0",
+  "description": "Telegram bot for Lalibela Culinary Academy — chef freelancing requests and student enrollment",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "node-telegram-bot-api": "^0.66.0"
+  }
+}
