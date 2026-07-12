@@ -18,6 +18,13 @@
  * 1. npm install
  * 2. Copy .env.example to .env and paste your bot token in it
  * 3. node bot.js
+ *
+ * IMPORTANT: Only ONE process should ever run this bot with this token.
+ * If any other copy of this bot (old version, local machine, duplicate
+ * Render service, test script) calls getUpdates() / runs in polling mode
+ * with the SAME BOT_TOKEN, Telegram will automatically deregister this
+ * webhook and messages will silently stop arriving. Make sure nothing
+ * else is running with this token before deploying.
  */
 
 require('dotenv').config();
@@ -631,6 +638,39 @@ const WEBHOOK_PATH = `/webhook/${BOT_TOKEN.split(':')[0]}`;
 
 // Render sets this automatically for every web service — no need to configure it.
 const EXTERNAL_URL = process.env.RENDER_EXTERNAL_URL;
+const WEBHOOK_URL = EXTERNAL_URL ? `${EXTERNAL_URL}${WEBHOOK_PATH}` : null;
+
+// ------------------------------------------------------------
+// Self-healing: if anything ever clears the webhook (most commonly
+// caused by a stray/duplicate instance of this bot calling getUpdates()
+// with the same token, which makes Telegram auto-deregister the
+// webhook), we don't want that to mean total silence until someone
+// notices. Every time the cron job (or anything else) pings this
+// service, we cheaply re-verify and re-register the webhook. Since
+// the cron job already hits this URL every couple of minutes, this
+// means an accidental webhook wipe self-corrects within minutes
+// instead of staying broken indefinitely.
+// ------------------------------------------------------------
+let lastWebhookCheck = 0;
+const WEBHOOK_CHECK_INTERVAL_MS = 60 * 1000; // don't spam Telegram's API
+
+async function ensureWebhookRegistered() {
+  if (!WEBHOOK_URL) return;
+  const now = Date.now();
+  if (now - lastWebhookCheck < WEBHOOK_CHECK_INTERVAL_MS) return;
+  lastWebhookCheck = now;
+
+  try {
+    const info = await bot.getWebHookInfo();
+    if (info.url !== WEBHOOK_URL) {
+      console.warn(`⚠️ Webhook was "${info.url || '(empty)'}" — re-registering...`);
+      await bot.setWebHook(WEBHOOK_URL);
+      console.log(`✅ Webhook re-registered at ${WEBHOOK_URL}`);
+    }
+  } catch (err) {
+    console.error('⚠️ Failed to verify/re-register webhook:', err.message);
+  }
+}
 
 const server = http.createServer((req, res) => {
   if (req.method === 'POST' && req.url === WEBHOOK_PATH) {
@@ -649,7 +689,10 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Any other request (e.g. UptimeRobot pings, or just visiting the URL in a browser)
+  // Any other request (e.g. UptimeRobot/cron pings, or visiting the URL
+  // in a browser). Use this as a free opportunity to self-heal the webhook.
+  ensureWebhookRegistered();
+
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('Lalibela Culinary Academy bot is alive ✅');
 });
@@ -662,10 +705,9 @@ server.listen(PORT, '0.0.0.0', async () => {
     return;
   }
 
-  const webhookUrl = `${EXTERNAL_URL}${WEBHOOK_PATH}`;
   try {
-    await bot.setWebHook(webhookUrl);
-    console.log(`✅ Webhook registered at ${webhookUrl}`);
+    await bot.setWebHook(WEBHOOK_URL);
+    console.log(`✅ Webhook registered at ${WEBHOOK_URL}`);
   } catch (err) {
     console.error('❌ Failed to set webhook:', err.message);
   }
